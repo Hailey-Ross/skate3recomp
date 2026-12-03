@@ -27,6 +27,8 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <string>
+#include <vector>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -35,6 +37,7 @@
 #include <rex/cvar.h>
 #include <rex/graphics/native_guest_renderer.h>
 #include <rex/kernel/guest_presence.h>
+#include <rex/audio/audio_trace.h>
 #include <rex/logging.h>
 
 #include "native/skate3_native_diag.h"
@@ -3079,6 +3082,65 @@ int ClassifyPfxShader(uint8_t* base, uint32_t obj) {
   return pass;
 }
 
+// Research trace (SKATE3_TRACE containing "nis", or unset): the fisheye pass's staged PS constants (b1077).
+//   PFXFE <ms> shader | c0 | c1 | c2 | c3 | vignette fetch words 0..5   (on change, at most 20 / s, and once a second)
+bool NisTraceOn() {
+  static const bool on = [] {
+    const char* v = std::getenv("SKATE3_TRACE");
+    return rex::audio_trace::enabled() && (v == nullptr || std::strstr(v, "nis") != nullptr);
+  }();
+  return on;
+}
+
+void TracePfxFisheye(uint8_t* base, const PfxCapture& cap) {
+  if (!NisTraceOn()) return;
+  static uint64_t s_last = 0, s_hash = 0;
+  const uint64_t now = GetTickCount64();
+  if (now - s_last < 50) return;
+  uint64_t hash = 1469598103934665603ull;
+  const auto mix = [&](const void* p, size_t n) {
+    const uint8_t* b = static_cast<const uint8_t*>(p);
+    for (size_t i = 0; i < n; ++i) hash = (hash ^ b[i]) * 1099511628211ull;
+  };
+  mix(cap.ps, sizeof(float) * 16);
+  mix(cap.fetch[2], sizeof(cap.fetch[2]));
+  const uint32_t obj = g_cur_ps_obj.load(std::memory_order_relaxed);
+  mix(&obj, sizeof obj);
+  if (hash == s_hash && now - s_last < 1000) return;
+  s_hash = hash;
+  s_last = now;
+  char name[64] = "-";
+  if (obj != 0 && GuestReadableApprox(base, obj + 0x54)) {
+    for (int k = 0; k < 63; ++k) {
+      name[k] = char(REX_LOAD_U8(obj + 0x54 + k));
+      if (name[k] == '\0') break;
+    }
+    name[63] = '\0';
+    if (const char* slash = std::strrchr(name, '/')) std::memmove(name, slash + 1, std::strlen(slash));
+  }
+  char rows[4][64];
+  for (int r = 0; r < 4; ++r) {
+    std::snprintf(rows[r], sizeof rows[r], "%.6g %.6g %.6g %.6g", cap.ps[r][0], cap.ps[r][1], cap.ps[r][2],
+                  cap.ps[r][3]);
+  }
+  const uint32_t* f = cap.fetch[2];
+  static bool s_dumped = false;  // once: the vignette texture's raw (tiled) bytes next to the trace file
+  if (!s_dumped && (f[1] & 0xFFFFF000u) != 0) {
+    s_dumped = true;
+    const uint32_t addr = 0xA0000000u | (f[1] & 0x1FFFF000u);
+    std::vector<uint8_t> raw(0x10000);
+    const char* trace = std::getenv("SKATE3_AUDIO_TRACE_FILE");
+    if (trace != nullptr && GuestTryCopy(raw.data(), base + addr, raw.size())) {
+      if (FILE* out = std::fopen((std::string(trace) + ".vignette.bin").c_str(), "wb")) {
+        std::fwrite(raw.data(), 1, raw.size(), out);
+        std::fclose(out);
+      }
+    }
+  }
+  rex::audio_trace::line("PFXFE", "%s\t%s\t%s\t%s\t%s\t%08X %08X %08X %08X %08X %08X", name, rows[0], rows[1],
+                         rows[2], rows[3], f[0], f[1], f[2], f[3], f[4], f[5]);
+}
+
 void CapturePfxConstants(uint8_t* base, uint32_t bank_ptr, uint32_t device,
                          bool pixel) {
   // Shader labels can be swapped in the OnSetShader hook; classify both.
@@ -3113,6 +3175,7 @@ void CapturePfxConstants(uint8_t* base, uint32_t bank_ptr, uint32_t device,
     cap.ps_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                     PerfClock::now().time_since_epoch())
                     .count();
+    if (pass == kPfxFisheye) TracePfxFisheye(base, cap);
   } else {
     for (int r = 0; r < 8; ++r) {
       for (int i = 0; i < 4; ++i) {
@@ -5352,8 +5415,9 @@ void OnDrawDone(uint8_t* base, uint32_t func, uint32_t r4, uint32_t r5, uint32_t
   // former SetPending upload-time capture mixed neighbouring passes' rows
   // (the game stages the next pass's constants before rebinding shaders)
   // and has been removed.
+  // The nis research trace (PFXFE) also captures outside the photo window; publishing stays photo-only.
   if (flags2d == 0 && SceneEnabled() &&
-      g_photo_flow_frame.load(std::memory_order_relaxed)) {
+      (g_photo_flow_frame.load(std::memory_order_relaxed) || NisTraceOn())) {
     int pfx_pass = ClassifyPfxShader(base, g_cur_ps_obj.load(std::memory_order_relaxed));
     if (pfx_pass < 0) {
       pfx_pass = ClassifyPfxShader(base, g_cur_vs_obj.load(std::memory_order_relaxed));

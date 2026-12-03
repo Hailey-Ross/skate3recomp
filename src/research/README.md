@@ -51,6 +51,7 @@ hooks reference functions only by address and read fields by offset.
 | `hooks_b705.cpp` | `pedmove`, `npcbail`, `npcline` (only when named) | pedestrian path controllers: their movement settings (PEDSET), velocity and speed cap (PEDMOVE), path steering (PEDTURN) and avoider masks (AVMASK, PEDAVLINK); an NPC skater's bail from the latch to its fade and placement (NPCLATCH, NPCBAIL) and every NPC skater removal (NPCREMOVE); the line test an NPC skater's line search runs on each candidate line (NPCLINE) |
 | `hooks_pairtable.cpp` | `pairtable` | the collision-type bit table the world's pair jobs filter body pairs with, once per job and table (PAIRTBL), and each job input (PAIRIN) |
 | `hooks_replay.cpp` | `replay` | the replay recorder's frame commits per second (REPLAYREC), the replay camera target (CAMTGT), the camera system's camera record (CAMSYS, CAMSYSN) and the replay editor's camera frames (RCAMN call counts, RCAMF resolved frame, RCAMRAW raw camera matrix, RCAMP the per-frame resolve 82C8C470) |
+| `hooks_nis.cpp` | `nis` | the cutscene (ICE scene) fisheye channel: after each per-frame apply, the render globals' active and resting fisheye blocks, the take's override word and the camera position and direction (NISFE); with `nis` on, `src/skate3_native_scene.cpp` also logs the fisheye screen pass's staged pixel-shader rows c0..c3 and its gradient texture's fetch words at draw time (PFXFE, also capturing outside the photo editor) and writes that texture's raw bytes once next to the trace file (`<trace>.vignette.bin`) |
 | `sdk/rexglue-sdk-research.patch` | (none) | the SDK side (see below) |
 
 Each file's header comment documents its line kinds and fields.
@@ -93,7 +94,7 @@ The trace's first line is `CLOCK 0.0 <unix ms>`, which aligns trace time with wa
 
 On this branch `third_party/rexglue-sdk` points at branch `skate3-fixes` of
 [Hailey-Ross/rexglue-sdk](https://github.com/Hailey-Ross/rexglue-sdk/tree/skate3-fixes): the Skate 3 SDK
-(mchughalex/rexglue-skate3) plus rexglue-sdk fixes #370 (manual switch tables, for manual tables only so
+(mchughalex/rexglue-skate3, merged with its 2026-12-02 state) plus rexglue-sdk fixes #370 (manual switch tables, for manual tables only so
 existing generated code stays the same), #371 (DLL code_base) and #403 (audio timer resolution), and fixes
 ported from [skate2-recompile-pc](https://github.com/christianortel/skate2-recompile-pc) (vertex buffer
 coherency, serialised guest input, selectable audio output device, TOML string escaping, float16_4 pack
@@ -102,7 +103,7 @@ through a temp). Regenerate the code after switching SDKs (`generate-all`).
 `sdk/rexglue-sdk-research.patch` applies to `third_party/rexglue-sdk` (`git apply`, from that directory). It
 adds the trace writer (`include/rex/audio/audio_trace.h`), scripted/recorded pad input
 (`include/rex/input/input_script.h`), trace points for file reads, XMA decoding and the audio output, and the
-background-window option; it also comments out two `RasterizerGamma` lines that the public imgui pin lacks.
+background-window option.
 It also adds `InputSystem::SetGuestPadObserver`, which hands the app the pad state the game receives (after
 the background isolation and any input script); `src/skate3_app_common.cpp` uses it for the settings hold-chord
 below.
